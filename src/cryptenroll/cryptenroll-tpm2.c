@@ -18,6 +18,7 @@
 #include "random-util.h"
 #include "sha256.h"
 #include "strv.h"
+#include "tpm2-pcr.h"
 #include "tpm2-util.h"
 
 #if HAVE_TPM2
@@ -620,6 +621,16 @@ int enroll_tpm2(const EnrollContext *c,
                         return r;
 
                 if (!tpm2_pcr_values_has_all_values(c->tpm2_hash_pcr_values, c->tpm2_n_hash_pcr_values)) {
+                        FOREACH_ARRAY(pcr, c->tpm2_hash_pcr_values, c->tpm2_n_hash_pcr_values)
+                                if (pcr->index == TPM2_PCR_KERNEL_BOOT && pcr->value.size == 0) {
+                                        log_warning("Binding to the current value of PCR %u (kernel-boot) via "
+                                                    "--tpm2-pcrs= will likely fail to unlock during initrd or after "
+                                                    "kernel updates, as this PCR changes across boot phases. "
+                                                    "Consider --tpm2-public-key-pcrs= or --tpm2-pcrlock= instead.",
+                                                    (unsigned) TPM2_PCR_KERNEL_BOOT);
+                                        break;
+                                }
+
                         r = tpm2_pcr_read_missing_values(tpm2_context, c->tpm2_hash_pcr_values, c->tpm2_n_hash_pcr_values);
                         if (r < 0)
                                 return log_error_errno(r, "Could not read pcr values: %m");

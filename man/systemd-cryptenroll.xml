@@ -697,6 +697,14 @@
         3a3f780f11a4b49969fcaa80cd6e3957c33b2275 will be used instead of reading the current PCR
         value.</para>
 
+        <para>Note that binding to PCR 11 (<literal>kernel-boot</literal>) by its current value (without an
+        explicit hash digest) usually fails to unlock on the next boot, as
+        <citerefentry><refentrytitle>systemd-pcrphase.service</refentrytitle><manvolnum>8</manvolnum></citerefentry>
+        extends this PCR across boot phases (so the value in the booted system does not match
+        <literal>enter-initrd</literal>) and kernel/UKI updates change it as well. Use
+        <option>--tpm2-public-key-pcrs=</option> or <option>--tpm2-pcrlock=</option> to bind to PCR 11
+        instead.</para>
+
         <xi:include href="version-info.xml" xpointer="v248"/>
         </listitem>
       </varlistentry>
@@ -782,7 +790,9 @@
         the encryption to. If this is not specified explicitly, but a file
         <filename>tpm2-pcr-public-key.pem</filename> exists in one of the directories
         <filename>/etc/systemd/</filename>, <filename>/run/systemd/</filename>,
-        <filename>/usr/lib/systemd/</filename> (searched in this order), it is automatically used. The
+        <filename>/usr/lib/systemd/</filename> (searched in this order), it is automatically used (pass an
+        empty string to disable automatic discovery). When combined with <option>--tpm2-pcrs=</option>, both
+        the literal PCR values and the signed PCR policy must match at unlock time. The
         <option>--tpm2-public-key-pcrs=</option> option takes a list of TPM2 PCR indexes to bind to (same
         syntax as <option>--tpm2-pcrs=</option> described above). If not specified, defaults to 11 (i.e. this
         binds the policy to any unified kernel image for which a PCR signature can be provided).</para>

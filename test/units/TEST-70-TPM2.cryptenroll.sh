@@ -129,6 +129,16 @@ systemd-cryptenroll --unlock-tpm2-device=auto --recovery-key "$IMAGE"
 (! systemd-cryptenroll --unlock-key-file=/tmp/unlock --unlock-tpm2-device=auto --unlock-fido2-device=auto "$IMAGE")
 (! systemd-cryptenroll --unlock-tpm2-device=auto --unlock-fido2-device=auto --unlock-key-file=/tmp/unlock "$IMAGE")
 
+# Binding PCR 11 (kernel-boot) to its current value via --tpm2-pcrs= should warn,
+# whereas passing an explicit hash digest should not.
+systemd-cryptenroll --wipe-slot=tpm2 "$IMAGE"
+OUT=$(PASSWORD=foo systemd-cryptenroll --tpm2-device=auto --tpm2-public-key= --tpm2-pcrs=11 "$IMAGE" 2>&1)
+grep -F "Binding to the current value of PCR 11" <<<"$OUT" >/dev/null
+systemd-cryptenroll --wipe-slot=tpm2 "$IMAGE"
+OUT=$(PASSWORD=foo systemd-cryptenroll --tpm2-device=auto --tpm2-public-key= \
+    --tpm2-pcrs=7:sha256+11:sha256=0000000000000000000000000000000000000000000000000000000000000000 "$IMAGE" 2>&1)
+(! grep -F "Binding to the current value of PCR 11" <<<"$OUT" >/dev/null)
+
 rm -f "$IMAGE"
 
 # Exercise the io.systemd.CryptEnroll Varlink interface with calls equivalent to the command line ones above.
