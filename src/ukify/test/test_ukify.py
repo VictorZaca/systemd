@@ -15,6 +15,7 @@
 # pylint: disable=protected-access,redefined-outer-name
 
 import base64
+import errno
 import glob
 import hashlib
 import io
@@ -23,6 +24,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -1745,6 +1747,118 @@ def test_join_pcrsig(capsys, kernel_initrd, tmp_path):
     assert re.search(r'"sig":', text, re.MULTILINE)
 
     shutil.rmtree(tmp_path)
+
+
+def test_atomic_output_success(tmp_path):
+    output = tmp_path / 'boot.efi'
+
+    with ukify.atomic_output(str(output), 0o644) as tmp:
+        assert tmp != str(output)
+        tmp_path_obj = pathlib.Path(tmp)
+        assert tmp_path_obj.parent == tmp_path
+        assert tmp_path_obj.name.startswith('.')
+        assert not tmp_path_obj.name.endswith('.efi')
+        tmp_path_obj.write_bytes(b'first-uki')
+
+    assert output.read_bytes() == b'first-uki'
+    assert stat.S_IMODE(output.stat().st_mode) == 0o644
+    assert list(tmp_path.iterdir()) == [output]
+
+    # Replacing an existing regular file must swap contents and mode atomically.
+    with ukify.atomic_output(str(output), 0o755) as tmp:
+        pathlib.Path(tmp).write_bytes(b'second-uki')
+        # Before exiting the context manager, the previous UKI is still intact.
+        assert output.read_bytes() == b'first-uki'
+
+    assert output.read_bytes() == b'second-uki'
+    assert stat.S_IMODE(output.stat().st_mode) == 0o755
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_atomic_output_preserves_existing_on_error(tmp_path):
+    output = tmp_path / 'boot.efi'
+    output.write_bytes(b'good-uki')
+
+    with pytest.raises(OSError) as exc_info:
+        with ukify.atomic_output(str(output), 0o644) as tmp:
+            pathlib.Path(tmp).write_bytes(b'partial')
+            raise OSError(errno.ENOSPC, 'No space left on device')
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert output.read_bytes() == b'good-uki'
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_atomic_output_non_regular(tmp_path):
+    with ukify.atomic_output(os.devnull, 0o644) as target:
+        assert target == os.devnull
+
+    with ukify.atomic_output(str(tmp_path), 0o644) as target:
+        assert target == str(tmp_path)
+
+
+def test_make_uki_preserves_existing_on_failure(tmp_path, monkeypatch):
+    output = tmp_path / 'existing.efi'
+    output.write_bytes(b'existing-good-uki')
+
+    opts = ukify.parse_args(
+        [
+            'build',
+            '--stub=/dev/null',
+            '--cmdline=test',
+            f'--output={output}',
+        ]
+    )
+
+    def fail_pe_add_sections(_opts, _uki, target):
+        pathlib.Path(target).write_bytes(b'truncated')
+        raise OSError(errno.ENOSPC, 'No space left on device')
+
+    monkeypatch.setattr(ukify, 'pe_add_sections', fail_pe_add_sections)
+
+    with pytest.raises(OSError) as exc_info:
+        ukify.make_uki(opts)
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert output.read_bytes() == b'existing-good-uki'
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_make_uki_preserves_existing_on_signing_failure(tmp_path, monkeypatch):
+    output = tmp_path / 'existing-signed.efi'
+    output.write_bytes(b'existing-signed-uki')
+    fake_key = tmp_path / 'sb.key'
+    fake_cert = tmp_path / 'sb.crt'
+    fake_key.write_text('dummy')
+    fake_cert.write_text('dummy')
+
+    opts = ukify.parse_args(
+        [
+            'build',
+            '--stub=/dev/null',
+            '--cmdline=test',
+            '--signtool=sbsign',
+            f'--secureboot-private-key={fake_key}',
+            f'--secureboot-certificate={fake_cert}',
+            f'--output={output}',
+        ]
+    )
+
+    def fake_pe_add_sections(_opts, _uki, target):
+        pathlib.Path(target).write_bytes(b'unsigned-uki')
+
+    def fail_sign(_input_f, output_f, _opts):
+        pathlib.Path(output_f).write_bytes(b'partial-signed')
+        raise subprocess.CalledProcessError(1, ['sbsign'])
+
+    monkeypatch.setattr(ukify, 'pe_add_sections', fake_pe_add_sections)
+    monkeypatch.setattr(ukify.SbSign, 'sign', staticmethod(fail_sign))
+
+    with pytest.raises(subprocess.CalledProcessError):
+        ukify.make_uki(opts)
+
+    assert output.read_bytes() == b'existing-signed-uki'
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['existing-signed.efi', 'sb.crt', 'sb.key']
 
 
 if __name__ == '__main__':

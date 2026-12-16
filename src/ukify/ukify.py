@@ -37,6 +37,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -1619,31 +1620,62 @@ def make_uki(opts: UkifyConfig) -> None:
         if s:
             combined_sigs = combine_signatures([json.loads(combined_sigs), json.loads(s)])
 
-    # UKI creation
+    # UKI creation and signing
 
-    if sign_args_present:
-        unsigned = tempfile.NamedTemporaryFile(prefix='uki')
-        unsigned_output = unsigned.name
-    else:
-        unsigned_output = opts.output
+    os.umask(umask := os.umask(0))
+    # Signed outputs historically have executable bits applied (0o777 & ~umask), while unsigned
+    # outputs written via pe.write() use standard file creation permissions (0o666 & ~umask).
+    mode = (0o777 if sign_args_present else 0o666) & ~umask
 
-    pe_add_sections(opts, uki, unsigned_output)
+    with atomic_output(opts.output, mode) as output_tmp:
+        if sign_args_present:
+            with tempfile.NamedTemporaryFile(prefix='uki') as unsigned:
+                pe_add_sections(opts, uki, unsigned.name)
 
-    # UKI signing
-
-    if sign_args_present:
-        assert opts.signtool is not None
-        signtool = SignTool.from_string(opts.signtool)
-
-        signtool.sign(os.fspath(unsigned_output), os.fspath(opts.output), opts)
-
-        # We end up with no executable bits, let's reapply them
-        os.umask(umask := os.umask(0))
-        os.chmod(opts.output, 0o777 & ~umask)
+                assert opts.signtool is not None
+                signtool = SignTool.from_string(opts.signtool)
+                signtool.sign(os.fspath(unsigned.name), output_tmp, opts)
+        else:
+            pe_add_sections(opts, uki, output_tmp)
 
     print(f'Wrote {"signed" if sign_args_present else "unsigned"} {opts.output}', file=sys.stderr)
     if opts.policy_digest:
         print(combined_sigs)
+
+
+@contextlib.contextmanager
+def atomic_output(output: str, mode: int) -> Iterator[str]:
+    path = Path(output)
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        use_tmp = True
+    else:
+        use_tmp = stat.S_ISREG(st.st_mode)
+
+    if not use_tmp:
+        yield output
+        return
+
+    # Use a hidden dotfile without .efi suffix in the same directory so boot loaders ignore it
+    # if interrupted mid-write and os.replace() stays atomic on the same filesystem.
+    prefix = f'.{path.name[:200]}.'
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=prefix, suffix='.tmp', delete=False) as f:
+        tmp = f.name
+
+    try:
+        yield tmp
+        os.chmod(tmp, mode)
+        fd = os.open(tmp, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
 
 
 @contextlib.contextmanager
